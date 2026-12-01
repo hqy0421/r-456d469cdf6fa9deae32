@@ -2,7 +2,7 @@ use crate::clock::{ClockConfig, ClockEvidence, DisciplinedClock};
 use crate::correlate::{Correlator, CorrelatorConfig, TimestampSample};
 use crate::elect::{ElectionConfig, ElectionDecision, Elector, SourceDataset};
 use crate::error::{Error, Result};
-use crate::servo::{Servo, ServoConfig, ServoDecision};
+use crate::servo::{Estimate, Servo, ServoConfig, ServoDecision};
 use crate::trace::{TraceEvent, TraceVersion, TraceWriter};
 use crate::types::{ClockDomain, ExchangeKey, SourceId, Timestamp};
 use crate::wire::{ClockQuality, Header, Message};
@@ -95,6 +95,20 @@ impl Laboratory {
         Ok(())
     }
 
+    /// Publish an estimate and make it durable before any evidence can cite it.
+    ///
+    /// The estimate record is appended and flushed first; only once the bytes
+    /// are on disk does the clock's durable watermark advance. Persisted clock
+    /// evidence is therefore always backed by an estimate that is already
+    /// durable, never by one still sitting in a buffer.
+    fn publish_estimate(&mut self, estimate: Estimate, raw: Timestamp, report: &mut ScenarioReport) -> Result<()> {
+        self.clock.publish(estimate, raw)?;
+        self.append(TraceEvent::Estimate(estimate), report)?;
+        if let Some(trace) = &mut self.trace { trace.flush_durable()?; }
+        self.clock.mark_estimate_durable(estimate.revision);
+        Ok(())
+    }
+
     pub fn announce(&mut self, source: SimulatedSource, sequence: u16, now_ns: i64, report: &mut ScenarioReport) -> Result<()> {
         if let Some(decision) = self.elector.observe_announce(source.dataset(), sequence, 250_000_000, now_ns) {
             self.apply_election(decision, report)?;
@@ -105,8 +119,7 @@ impl Laboratory {
     pub fn tick(&mut self, now_ns: i64, report: &mut ScenarioReport) -> Result<()> {
         if let Some(decision) = self.elector.tick(now_ns) { self.apply_election(decision, report)?; }
         if let Some(estimate) = self.servo.tick(now_ns, 1_000_000_000) {
-            self.clock.publish(estimate, Timestamp::new(self.domain, now_ns))?;
-            self.append(TraceEvent::Estimate(estimate), report)?;
+            self.publish_estimate(estimate, Timestamp::new(self.domain, now_ns), report)?;
         }
         Ok(())
     }
@@ -142,9 +155,8 @@ impl Laboratory {
                 report.servo_decisions.push(decision);
                 self.append(TraceEvent::Servo { decision }, report)?;
                 if let Some(estimate) = decision.estimate {
-                    self.clock.publish(estimate, Timestamp::new(self.domain, t3))?;
-                    self.append(TraceEvent::Estimate(estimate), report)?;
-                    let evidence = self.clock.read(Timestamp::new(self.domain, t3.saturating_add(1_000_000)))?;
+                    self.publish_estimate(estimate, Timestamp::new(self.domain, t3), report)?;
+                    let evidence = self.clock.read_durable(Timestamp::new(self.domain, t3.saturating_add(1_000_000)))?;
                     report.clock_reads.push(evidence);
                     self.append(TraceEvent::Clock(evidence), report)?;
                 }

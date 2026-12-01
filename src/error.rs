@@ -13,6 +13,7 @@ pub enum Error {
     DuplicateExchange,
     NoSource,
     NoEstimate,
+    EstimateNotDurable { revision: u64 },
     TraceTruncated { offset: u64 },
 }
 
@@ -34,6 +35,9 @@ impl Display for Error {
             Self::DuplicateExchange => write!(f, "timestamp exchange was already published"),
             Self::NoSource => write!(f, "no qualified time source"),
             Self::NoEstimate => write!(f, "no clock estimate is available"),
+            Self::EstimateNotDurable { revision } => {
+                write!(f, "estimate revision {revision} has not been durably persisted")
+            }
             Self::TraceTruncated { offset } => write!(f, "trace is truncated at byte {offset}"),
         }
     }
